@@ -85,3 +85,25 @@ def test_api_end_to_end(session):
     assert r.status_code == 200 and r.json()["summary"] == "Done."
     assert c.get("/orders").json()[0]["buyer"] == "Ravi Tex"
     main.app.dependency_overrides.clear()
+
+
+def test_missing_key_gives_readable_json_error(session, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(main, "_provider", None)
+    main.app.dependency_overrides[main.get_session] = lambda: session
+    c = TestClient(main.app)
+    r = c.post("/messages", json={"text": "hi"})
+    assert r.status_code == 503 and "GEMINI_API_KEY" in r.json()["detail"]
+    main.app.dependency_overrides.clear()
+
+
+def test_unexpected_error_is_json(session):
+    class Boom:
+        def chat(self, *a):
+            raise RuntimeError("model exploded")
+    main.app.dependency_overrides[main.get_session] = lambda: session
+    main.app.dependency_overrides[main.get_llm] = lambda: Boom()
+    c = TestClient(main.app, raise_server_exceptions=False)
+    r = c.post("/messages", json={"text": "hi"})
+    assert r.status_code == 500 and "model exploded" in r.json()["detail"]
+    main.app.dependency_overrides.clear()
