@@ -18,11 +18,14 @@ class ToolCall:
 class LLMReply:
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
+    # Provider-native message (e.g. Gemini Content). Sent back unchanged on the next
+    # turn, because newer Gemini models attach thought signatures to tool calls.
+    raw: Any = None
 
 
 # Conversation turns the agent keeps:
 #   {"role": "user", "content": str}
-#   {"role": "assistant", "content": str, "tool_calls": [ToolCall]}
+#   {"role": "assistant", "content": str, "tool_calls": [ToolCall], "raw": Any}
 #   {"role": "tool", "name": str, "content": dict, "id": str}
 
 
@@ -40,18 +43,7 @@ class GeminiProvider:
     def chat(self, system: str, turns: list[dict], tools: list[dict]) -> LLMReply:
         from google.genai import types
 
-        contents = []
-        for t in turns:
-            if t["role"] == "user":
-                contents.append(types.Content(role="user", parts=[types.Part(text=t["content"])]))
-            elif t["role"] == "assistant":
-                parts = [types.Part(text=t["content"])] if t.get("content") else []
-                parts += [types.Part(function_call=types.FunctionCall(name=c.name, args=c.args))
-                          for c in t.get("tool_calls", [])]
-                contents.append(types.Content(role="model", parts=parts))
-            elif t["role"] == "tool":
-                contents.append(types.Content(role="user", parts=[types.Part(
-                    function_response=types.FunctionResponse(name=t["name"], response=t["content"]))]))
+        contents = build_gemini_contents(turns, types)
 
         config = types.GenerateContentConfig(
             system_instruction=system,
@@ -62,13 +54,39 @@ class GeminiProvider:
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         resp = self.client.models.generate_content(model=self.model, contents=contents, config=config)
-        reply = LLMReply()
-        for part in (resp.candidates[0].content.parts or []):
+        content = resp.candidates[0].content
+        reply = LLMReply(raw=content)
+        for part in (content.parts or []):
             if part.function_call:
                 reply.tool_calls.append(ToolCall(part.function_call.name, dict(part.function_call.args or {})))
             elif part.text:
                 reply.text += part.text
         return reply
+
+
+def build_gemini_contents(turns: list[dict], types) -> list:
+    """Convert agent turns to Gemini Contents. Consecutive tool results are grouped
+    into one user turn, and model turns are replayed verbatim when available."""
+    contents: list = []
+    for t in turns:
+        if t["role"] == "user":
+            contents.append(types.Content(role="user", parts=[types.Part(text=t["content"])]))
+        elif t["role"] == "assistant":
+            if t.get("raw") is not None:
+                contents.append(t["raw"])
+                continue
+            parts = [types.Part(text=t["content"])] if t.get("content") else []
+            parts += [types.Part(function_call=types.FunctionCall(name=c.name, args=c.args))
+                      for c in t.get("tool_calls", [])]
+            contents.append(types.Content(role="model", parts=parts))
+        elif t["role"] == "tool":
+            part = types.Part(function_response=types.FunctionResponse(name=t["name"], response=t["content"]))
+            prev = contents[-1] if contents else None
+            if prev is not None and prev.role == "user" and prev.parts and prev.parts[0].function_response:
+                prev.parts.append(part)
+            else:
+                contents.append(types.Content(role="user", parts=[part]))
+    return contents
 
 
 class ScriptedProvider:

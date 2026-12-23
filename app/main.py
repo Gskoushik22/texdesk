@@ -15,7 +15,7 @@ from .agent import OrderAgent
 from .db import get_session, init_db
 from .llm import LLMProvider, default_provider
 from .models import Flag, Message, Order, OrderStatus
-from .ocr import image_to_text
+from .ocr import OCRUnavailable, image_to_text
 from .tools import _order_dict
 
 logging.basicConfig(level=logging.INFO)
@@ -84,7 +84,10 @@ async def ingest_image(file: UploadFile = File(...), sender: Optional[str] = For
                        session: Session = Depends(get_session), llm=Depends(get_llm)):
     """A photo of a handwritten or printed purchase order."""
     data = await file.read()
-    text = image_to_text(data)
+    try:
+        text = image_to_text(data)
+    except OCRUnavailable as e:
+        raise HTTPException(501, str(e))
     if not text:
         raise HTTPException(422, "Could not read any text from the image.")
     out = _process(session, llm, f"[OCR of purchase order photo]\n{text}", sender, "upload", file.filename)

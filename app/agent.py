@@ -58,7 +58,8 @@ class OrderAgent:
 
         for step in range(1, MAX_STEPS + 1):
             reply = self.llm.chat(system, turns, TOOL_SCHEMAS)
-            turns.append({"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls})
+            turns.append({"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls,
+                          "raw": reply.raw})
             if not reply.tool_calls:
                 return AgentResult(summary=reply.text.strip(), actions=actions, steps=step)
             for call in reply.tool_calls:
