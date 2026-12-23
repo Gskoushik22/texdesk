@@ -6,8 +6,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
@@ -29,6 +29,14 @@ async def lifespan(_app):
 
 app = FastAPI(title="TexDesk", description="AI order desk for textile MSMEs", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
+log = logging.getLogger("texdesk")
+
+
+@app.exception_handler(Exception)
+async def _unhandled(request: Request, exc: Exception):
+    """Return errors as JSON so the dashboard can show what went wrong."""
+    log.exception("Error on %s", request.url.path)
+    return JSONResponse(status_code=500, content={"detail": f"{type(exc).__name__}: {exc}"})
 
 _provider: Optional[LLMProvider] = None
 
@@ -36,7 +44,10 @@ _provider: Optional[LLMProvider] = None
 def get_llm() -> LLMProvider:
     global _provider
     if _provider is None:
-        _provider = default_provider()
+        try:
+            _provider = default_provider()
+        except Exception as e:
+            raise HTTPException(503, f"LLM not configured: {e}")
     return _provider
 
 
