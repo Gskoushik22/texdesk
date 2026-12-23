@@ -1,0 +1,1 @@
+"""TexDesk application package."""
