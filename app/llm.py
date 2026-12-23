@@ -35,7 +35,7 @@ class GeminiProvider:
         from google import genai
 
         self.client = genai.Client(api_key=api_key or os.environ["GEMINI_API_KEY"])
-        self.model = model or os.getenv("TEXDESK_MODEL", "gemini-2.5-flash")
+        self.model = model or os.getenv("TEXDESK_MODEL", "gemini-3.5-flash-lite")
 
     def chat(self, system: str, turns: list[dict], tools: list[dict]) -> LLMReply:
         from google.genai import types
