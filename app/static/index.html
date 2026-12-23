@@ -1,1 +1,101 @@
-<!-- placeholder -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TexDesk – AI order desk</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e4e2dc; --accent:#2f5d50; --warn:#b5541c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:20px; } header p { margin:2px 0 0; color:var(--muted); }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:20px; padding:20px 24px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:20px; }
+  h2 { font-size:15px; margin:0 0 10px; }
+  textarea, input[type=text] { width:100%; border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
+  textarea { min-height:110px; }
+  button { margin-top:8px; background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; }
+  .out { white-space:pre-wrap; margin-top:10px; color:var(--muted); font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; background:#e8efe9; color:var(--accent); font-size:12px; }
+  .flag { color:var(--warn); font-size:13px; }
+  .flagrow { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  .flagrow button { margin:0; padding:2px 8px; font-size:12px; background:#888; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header><h1>TexDesk</h1><p>Paste a WhatsApp order, upload a purchase-order photo, or ask about your orders.</p></header>
+<main>
+  <div>
+    <section>
+      <h2>New message</h2>
+      <input id="sender" type="text" placeholder="From (e.g. Ravi Tex, +91…)">
+      <textarea id="msg" placeholder="e.g. Anna 500 pcs round neck tshirt black 180gsm M/L/XL, delivery next friday"></textarea>
+      <button id="sendBtn">Process message</button>
+      <div class="out" id="msgOut"></div>
+    </section>
+    <section>
+      <h2>Purchase-order photo</h2>
+      <input id="file" type="file" accept="image/*">
+      <button id="uploadBtn">Read &amp; record</button>
+      <div class="out" id="upOut"></div>
+    </section>
+    <section>
+      <h2>Ask</h2>
+      <input id="q" type="text" placeholder="What ships this week?">
+      <button id="askBtn">Ask</button>
+      <div class="out" id="askOut"></div>
+    </section>
+  </div>
+  <div>
+    <section><h2>Needs your attention</h2><div id="flags"></div></section>
+    <section>
+      <h2>Orders</h2>
+      <table><thead><tr><th>#</th><th>Buyer</th><th>Items</th><th>Delivery</th><th>Status</th></tr></thead>
+      <tbody id="orders"></tbody></table>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function refresh() {
+  const [orders, flags] = await Promise.all([fetch("/orders").then(r=>r.json()), fetch("/flags").then(r=>r.json())]);
+  $("orders").innerHTML = orders.map(o => `<tr>
+    <td>${o.order_id}</td><td>${esc(o.buyer)}</td>
+    <td>${o.items.map(i => `${i.quantity} ${esc(i.unit)} ${esc(i.item)}${i.color?" · "+esc(i.color):""}${i.size?" · "+esc(i.size):""}`).join("<br>")}
+      ${o.open_flags.map(f=>`<div class="flag">⚠ ${esc(f)}</div>`).join("")}</td>
+    <td>${esc(o.delivery_date || "—")}</td><td><span class="pill">${esc(o.status)}</span></td></tr>`).join("")
+    || `<tr><td colspan="5" style="color:var(--muted)">No orders yet.</td></tr>`;
+  $("flags").innerHTML = flags.map(f => `<div class="flagrow"><span class="flag">${f.order_id?"#"+f.order_id+" · ":""}${esc(f.kind)}: ${esc(f.detail)}</span>
+    <button onclick="resolveFlag(${f.id})">Done</button></div>`).join("") || `<span style="color:var(--muted)">Nothing to check.</span>`;
+}
+async function resolveFlag(id) { await fetch(`/flags/${id}/resolve`, {method:"POST"}); refresh(); }
+
+async function run(btn, out, fn) {
+  btn.disabled = true; out.textContent = "Working…";
+  try { out.textContent = await fn(); } catch (e) { out.textContent = "Error: " + e.message; }
+  btn.disabled = false; refresh();
+}
+async function json(url, body) {
+  const r = await fetch(url, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  if (!r.ok) throw new Error((await r.json()).detail || r.statusText); return r.json();
+}
+$("sendBtn").onclick = () => run($("sendBtn"), $("msgOut"), async () =>
+  (await json("/messages", {text:$("msg").value, sender:$("sender").value || null, channel:"dashboard"})).summary);
+$("askBtn").onclick = () => run($("askBtn"), $("askOut"), async () => (await json("/ask", {question:$("q").value})).answer);
+$("uploadBtn").onclick = () => run($("uploadBtn"), $("upOut"), async () => {
+  const fd = new FormData(); fd.append("file", $("file").files[0]);
+  const r = await fetch("/upload", {method:"POST", body:fd}); const d = await r.json();
+  if (!r.ok) throw new Error(d.detail); return d.summary + "\n\nRead from photo:\n" + d.ocr_text;
+});
+refresh();
+</script>
+</body>
+</html>
