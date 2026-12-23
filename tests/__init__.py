@@ -1,0 +1,1 @@
+"""TexDesk tests."""
