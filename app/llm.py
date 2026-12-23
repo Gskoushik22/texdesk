@@ -2,7 +2,9 @@
 (free tier), or on a scripted fake model in tests."""
 from __future__ import annotations
 
+import logging
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol
 
@@ -33,12 +35,47 @@ class LLMProvider(Protocol):
     def chat(self, system: str, turns: list[dict], tools: list[dict]) -> LLMReply: ...
 
 
-class GeminiProvider:
-    def __init__(self, model: Optional[str] = None, api_key: Optional[str] = None):
-        from google import genai
+log = logging.getLogger("texdesk.llm")
+RETRYABLE = {429, 500, 503}
 
-        self.client = genai.Client(api_key=api_key or os.environ["GEMINI_API_KEY"])
+
+class GeminiProvider:
+    """Gemini with retries on overload (429/5xx) and optional fallback models.
+
+    TEXDESK_MODEL           primary model
+    TEXDESK_FALLBACK_MODELS comma-separated models to try if the primary stays overloaded
+    """
+
+    def __init__(self, model: Optional[str] = None, api_key: Optional[str] = None,
+                 client: Any = None, retries: int = 3, backoff: float = 2.0):
+        if client is None:
+            from google import genai
+            client = genai.Client(api_key=api_key or os.environ["GEMINI_API_KEY"])
+        self.client = client
         self.model = model or os.getenv("TEXDESK_MODEL", "gemini-3.5-flash-lite")
+        self.fallbacks = [m.strip() for m in os.getenv("TEXDESK_FALLBACK_MODELS", "").split(",") if m.strip()]
+        self.retries = retries
+        self.backoff = backoff
+
+    def _generate(self, contents, config):
+        last_err: Optional[Exception] = None
+        for model in [self.model, *self.fallbacks]:
+            for attempt in range(self.retries):
+                try:
+                    return self.client.models.generate_content(model=model, contents=contents, config=config)
+                except Exception as e:
+                    code = getattr(e, "code", None) or getattr(e, "status_code", None)
+                    if code not in RETRYABLE:
+                        raise
+                    last_err = e
+                    wait = self.backoff * (2 ** attempt)
+                    log.warning("%s busy (%s), retry %d/%d in %.0fs", model, code, attempt + 1, self.retries, wait)
+                    time.sleep(wait)
+        raise RuntimeError(
+            "Gemini is overloaded right now (tried "
+            + ", ".join([self.model, *self.fallbacks])
+            + "). Wait a minute and try again, or set TEXDESK_FALLBACK_MODELS."
+        ) from last_err
 
     def chat(self, system: str, turns: list[dict], tools: list[dict]) -> LLMReply:
         from google.genai import types
@@ -53,7 +90,7 @@ class GeminiProvider:
                                           parameters_json_schema=s["parameters"]) for s in tools])],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
-        resp = self.client.models.generate_content(model=self.model, contents=contents, config=config)
+        resp = self._generate(contents, config)
         content = resp.candidates[0].content
         reply = LLMReply(raw=content)
         for part in (content.parts or []):
